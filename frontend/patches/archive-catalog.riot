@@ -1,0 +1,619 @@
+<archive-catalog>
+  <material-card class="archive-header">
+    <div class="header-left">
+      <div class="disk-info" if="{state.disk}">
+        磁盘: {formatSize(state.disk.used)} / {formatSize(state.disk.total)} ({state.disk.use_percent}%)
+        <span class="free">剩余: {formatSize(state.disk.available)}</span>
+      </div>
+      <div class="registry-status" if="{state.registryStatus}">
+        Registry: {connLabel()} ({state.registryStatus.url})
+      </div>
+    </div>
+    <div class="header-right">
+      <material-button onclick="{triggerScan}" disabled="{state.scanStatus.scanning}" text-color="var(--neutral-text)" color="inherit" waves-color="var(--hover-background)">
+        {scanLabel()}
+      </material-button>
+    </div>
+  </material-card>
+
+  <!-- 厂商 Tab 栏 -->
+  <div class="vendor-tabs" if="{state.vendors.length > 0}">
+    <div each="{vendor in state.vendors}"
+         class="vendor-tab {isVendorActive(vendor) ? 'active' : ''}"
+         onclick="{onVendorClick}">
+      {vendorName(vendor)}
+      <span class="tab-count">{vendor.file_count}</span>
+    </div>
+  </div>
+
+  <!-- 搜索栏 -->
+  <div class="search-row">
+    <input type="text" placeholder="搜索文件名或镜像名..." on-input="{onSearch}" value="{state.keyword}">
+  </div>
+
+  <!-- 文件列表 -->
+  <material-card class="file-list-card" if="{state.files.length > 0}">
+    <table class="file-table">
+      <thead>
+        <tr>
+          <th class="col-checkbox"><input type="checkbox" onchange="{toggleSelectAll}"></th>
+          <th class="col-filename">原始 tar 文件</th>
+          <th class="col-image">镜像 repo:tag</th>
+          <th class="col-size">大小</th>
+          <th class="col-cache">状态</th>
+          <th class="col-actions">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr each="{file in state.files}" class="file-row"
+            if="{matchFilter(file)}" onclick="{onRowClick}">
+          <td class="col-checkbox">
+            <input type="checkbox" checked="{state.selectedFiles.has(file.id)}"
+                   disabled="{!isDockerImage(file.is_docker_image)}">
+          </td>
+          <td class="col-filename" title="{file.filename}">
+            <span class="filename-text">{file.filename}</span>
+          </td>
+          <td class="col-image">
+            <span if="{isDockerImage(file.is_docker_image) && file.image_repo}"
+                  class="image-tag" title="{imageTagTitle(file)}">
+              {imageTagLabel(file)}
+            </span>
+            <span if="{isDockerImage(file.is_docker_image) && !file.image_repo && file.is_docker_image === null}"
+                  class="image-pending">待解析</span>
+            <span if="{!isDockerImage(file.is_docker_image) || file.is_docker_image === false}"
+                  class="image-non">非镜像</span>
+          </td>
+          <td class="col-size">{formatSize(file.size)}</td>
+          <td class="col-cache">
+            <span class="cache-badge cache-{file.cache_status || 'none'}">
+              {cacheLabel(file)}
+            </span>
+          </td>
+          <td class="col-actions">
+            <a href="{getDownloadUrl(file.id)}" download="{file.filename}"
+               class="action-btn btn-download" title="下载原始 tar 文件">下载</a>
+            <span if="{isCached(file)}"
+                  class="action-btn btn-pull" title="{pullCmd(file)}"
+                  onclick="{onCopyPull}">拉取</span>
+            <span if="{isDockerImage(file.is_docker_image) && !isCached(file)}"
+                  class="action-btn btn-load" onclick="{onLoadSingle}">加载</span>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="pagination" if="{state.totalPages > 1}">
+      <span class="page-info">第 {state.page}/{state.totalPages} 页，共 {state.totalFiles} 条</span>
+      <button disabled="{state.page <= 1}" onclick="{prevPage}">上一页</button>
+      <button disabled="{state.page >= state.totalPages}" onclick="{nextPage}">下一页</button>
+    </div>
+  </material-card>
+
+  <div if="{state.loadend && state.files.length === 0 && !state.loading}" class="empty">
+    暂无数据
+  </div>
+  <div if="{state.loading}" class="loading">
+    <material-spinner></material-spinner>
+  </div>
+
+  <!-- 底部批量操作栏 -->
+  <div class="action-bar" if="{state.selectedFiles.size > 0}">
+    <span class="selected-count">已选 {state.selectedFiles.size} 项 ({formatSize(selectedTotalSize)})</span>
+    <material-button onclick="{showLoadDialog}" color="primary">加载到 Registry 缓存</material-button>
+  </div>
+
+  <!-- 加载对话框 -->
+  <archive-import-dialog
+    if="{state.showLoadDialog}"
+    selected-files="{selectedFilesArray}"
+    files-data="{state.files}"
+    on-close="{hideLoadDialog}"
+    on-notify="{props.onNotify}"
+    archive-api-url="{props.archiveApiUrl}"
+  ></archive-import-dialog>
+
+  <script>
+    import { ArchiveApi } from './archive-api';
+    import router from '../../scripts/router';
+    import ArchiveImportDialog from './archive-import-dialog.riot';
+    const PAGE_SIZE = 50;
+    const VENDOR_ALL = '\u5168\u90e8';
+
+    function createApi(url) {
+      return new ArchiveApi(url || '/api');
+    }
+
+    export default {
+      components: { ArchiveImportDialog },
+      state: {
+        vendors: [],
+        activeVendor: VENDOR_ALL,
+        files: [],
+        disk: null,
+        registryStatus: null,
+        selectedFiles: new Set(),
+        keyword: '',
+        showLoadDialog: false,
+        loading: true,
+        loadend: false,
+        scanStatus: { scanning: false, message: '' },
+        page: 1,
+        totalFiles: 0,
+        totalPages: 1,
+      },
+
+      get api() {
+        return createApi(this.props.archiveApiUrl);
+      },
+
+      get selectedFilesArray() {
+        return Array.from(this.state.selectedFiles);
+      },
+
+      onMounted() {
+        this.loadData();
+        this.loadRegistryStatus();
+      },
+
+      async loadData() {
+        this.update({ loading: true });
+        try {
+          const api = this.api;
+          const [vendorsData, diskData] = await Promise.all([
+            api.getVendors(),
+            api.getDiskInfo(),
+          ]);
+          const vendors = [{ name: VENDOR_ALL, file_count: vendorsData.total_files }, ...vendorsData.vendors];
+          this.update({
+            vendors,
+            vendorsRaw: vendorsData.vendors,
+            disk: diskData,
+            loadend: true,
+            loading: false,
+          });
+          await this.loadFiles();
+        } catch (e) {
+          this.props.onNotify('\u52a0\u8f7d\u6570\u636e\u5931\u8d25: ' + e.message, true);
+          this.update({ loading: false, loadend: true });
+        }
+      },
+
+      async loadRegistryStatus() {
+        try {
+          const status = await this.api.getRegistryStatus();
+          this.update({ registryStatus: status });
+        } catch (e) {}
+      },
+
+      async loadFiles(page) {
+        page = page || 1;
+        try {
+          const result = await this.api.getFilesByVendor(this.state.activeVendor, page, PAGE_SIZE);
+          const totalPages = Math.ceil(result.total / PAGE_SIZE);
+          this.update({
+            files: result.items || [],
+            totalFiles: result.total,
+            page: result.page || page,
+            totalPages,
+          });
+        } catch (e) {
+          this.props.onNotify('\u52a0\u8f7d\u6587\u4ef6\u5217\u8868\u5931\u8d25: ' + e.message, true);
+        }
+      },
+
+      async switchVendor(vendor) {
+        this.update({ activeVendor: vendor, selectedFiles: new Set(), page: 1 });
+        await this.loadFiles(1);
+      },
+
+      async triggerScan() {
+        try {
+          const result = await this.api.triggerScan();
+          this.update({ scanStatus: { scanning: true, message: '\u626b\u63cf\u5df2\u542f\u52a8' } });
+          const self = this;
+          const poll = function() {
+            self.api.getScanStatus().then(function(status) {
+              if (!status) status = {};
+              if (status.scanning) {
+                self.update({ scanStatus: status });
+                setTimeout(poll, 3000);
+              } else {
+                self.update({ scanStatus: { scanning: false, message: status.message || '\u5b8c\u6210' } });
+                self.loadData();
+              }
+            }).catch(function() {});
+          };
+          setTimeout(poll, 3000);
+        } catch (e) {
+          this.props.onNotify('\u542f\u52a8\u626b\u63cf\u5931\u8d25: ' + e.message, true);
+        }
+      },
+
+      isDockerImage(val) {
+        return val === 1 || val === true;
+      },
+
+      isCached(file) {
+        return file.cache_status === 'cached';
+      },
+
+      isVendorActive(vendor) {
+        return this.state.activeVendor === (vendor.name || VENDOR_ALL);
+      },
+
+      vendorName(vendor) {
+        return vendor.name || VENDOR_ALL;
+      },
+
+      onVendorClick(e) {
+        var name = e.item.vendor.name || VENDOR_ALL;
+        this.switchVendor(name);
+      },
+
+      connLabel() {
+        if (!this.state.registryStatus) return '';
+        return this.state.registryStatus.connected ? '\u5df2\u8fde\u63a5' : '\u672a\u8fde\u63a5';
+      },
+
+      scanLabel() {
+        return this.state.scanStatus.scanning ? '\u626b\u63cf\u4e2d...' : '\u626b\u63cf\u6587\u4ef6';
+      },
+
+      imageTagTitle(file) {
+        return (file.image_repo || '') + ':' + (file.image_tag || 'latest');
+      },
+
+      imageTagLabel(file) {
+        return (file.image_repo || '') + ':' + (file.image_tag || 'latest');
+      },
+
+      pullCmd(file) {
+        return this.api.getPullCommand(file.image_repo, file.image_tag);
+      },
+
+      matchFilter(file) {
+        if (!this.state.keyword) return true;
+        var kw = this.state.keyword.toLowerCase();
+        return (file.filename || '').toLowerCase().includes(kw)
+            || (file.image_repo || '').toLowerCase().includes(kw)
+            || (file.image_tag || '').toLowerCase().includes(kw);
+      },
+
+      cacheLabel(file) {
+        if (!this.isDockerImage(file.is_docker_image)) return '\u975e\u955c\u50cf';
+        switch (file.cache_status) {
+          case 'cached': return '\u5df2\u7f13\u5b58';
+          case 'expired': return '\u5df2\u8fc7\u671f';
+          case 'failed': return '\u5931\u8d25';
+          default: return '\u672a\u7f13\u5b58';
+        }
+      },
+
+      formatSize(bytes) {
+        if (!bytes) return '0 B';
+        var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        var i = 0;
+        var size = bytes;
+        while (size >= 1024 && i < units.length - 1) {
+          size /= 1024;
+          i++;
+        }
+        return size.toFixed(i > 0 ? 1 : 0) + ' ' + units[i];
+      },
+
+      getDownloadUrl(fileId) {
+        return this.api.getDownloadUrl(fileId);
+      },
+
+      onCopyPull(e) {
+        e.stopPropagation();
+        var file = e.item.file;
+        var cmd = this.api.getPullCommand(file.image_repo, file.image_tag);
+        var self = this;
+        navigator.clipboard.writeText(cmd).then(function() {
+          self.props.onNotify('\u5df2\u590d\u5236: ' + cmd);
+        }).catch(function() {
+          self.props.onNotify('\u590d\u5236\u5931\u8d25\uff0c\u8bf7\u624b\u52a8\u590d\u5236: ' + cmd, true);
+        });
+      },
+
+      onLoadSingle(e) {
+        e.stopPropagation();
+        var file = e.item.file;
+        var self = this;
+        this.api.loadToCache({ files: [file.filepath] }).then(function(result) {
+          self.props.onNotify('\u5df2\u542f\u52a8\u7f13\u5b58\u4efb\u52a1: ' + result.task_id);
+          setTimeout(function() { self.loadFiles(self.state.page); }, 2000);
+        }).catch(function(err) {
+          self.props.onNotify('\u542f\u52a8\u52a0\u8f7d\u5931\u8d25: ' + err.message, true);
+        });
+      },
+
+      onRowClick(e) {
+        e.stopPropagation();
+        var file = e.item.file;
+        if (!this.isDockerImage(file.is_docker_image)) return;
+        var sel = new Set(this.state.selectedFiles);
+        sel.has(file.id) ? sel.delete(file.id) : sel.add(file.id);
+        this.update({ selectedFiles: sel });
+      },
+
+      toggleSelectAll(e) {
+        if (e.target.checked) {
+          var selectable = this.state.files.filter(function(f) { return this.isDockerImage(f.is_docker_image); }.bind(this));
+          this.update({ selectedFiles: new Set(selectable.map(function(f) { return f.id; })) });
+        } else {
+          this.update({ selectedFiles: new Set() });
+        }
+      },
+
+      onSearch(e) {
+        this.update({ keyword: e.target.value });
+      },
+
+      prevPage() {
+        var p = Math.max(1, this.state.page - 1);
+        this.loadFiles(p);
+      },
+
+      nextPage() {
+        var p = Math.min(this.state.totalPages, this.state.page + 1);
+        this.loadFiles(p);
+      },
+
+      showLoadDialog() {
+        this.update({ showLoadDialog: true });
+      },
+
+      hideLoadDialog() {
+        this.update({ showLoadDialog: false });
+        this.loadFiles(this.state.page);
+      },
+
+      get selectedTotalSize() {
+        var total = 0;
+        var files = this.state.files;
+        for (var i = 0; i < files.length; i++) {
+          if (this.state.selectedFiles.has(files[i].id)) total += files[i].size;
+        }
+        return total;
+      },
+
+      router,
+    };
+  </script>
+  <style>
+    :host {
+      display: block;
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 0 1em;
+    }
+    .archive-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5em;
+      margin-bottom: 0.5em;
+    }
+    .header-left {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3em;
+    }
+    .disk-info, .registry-status {
+      font-size: 0.9em;
+      color: var(--neutral-text, #666);
+    }
+    .disk-info .free {
+      margin-left: 1em;
+      color: var(--accent-text, #1976d2);
+    }
+
+    /* 厂商 Tab */
+    .vendor-tabs {
+      display: flex;
+      gap: 0;
+      overflow-x: auto;
+      border-bottom: 2px solid var(--border-color, #ddd);
+      margin-bottom: 0.5em;
+      scrollbar-width: thin;
+      -webkit-overflow-scrolling: touch;
+    }
+    .vendor-tab {
+      flex-shrink: 0;
+      padding: 0.5em 1.2em;
+      cursor: pointer;
+      font-size: 0.95em;
+      color: var(--neutral-text, #666);
+      background: transparent;
+      border: none;
+      border-bottom: 3px solid transparent;
+      transition: all 0.15s;
+      white-space: nowrap;
+    }
+    .vendor-tab:hover {
+      background: rgba(0,0,0,0.04);
+    }
+    .vendor-tab.active {
+      color: var(--accent-text, #1976d2);
+      font-weight: 600;
+      border-bottom-color: var(--accent-text, #1976d2);
+    }
+    .tab-count {
+      display: inline-block;
+      min-width: 18px;
+      height: 18px;
+      line-height: 18px;
+      text-align: center;
+      background: rgba(0,0,0,0.08);
+      border-radius: 9px;
+      font-size: 0.75em;
+      margin-left: 0.4em;
+      padding: 0 0.35em;
+      vertical-align: middle;
+    }
+    .vendor-tab.active .tab-count {
+      background: var(--accent-bg, rgba(25,118,210,0.12));
+      color: var(--accent-text, #1976d2);
+    }
+
+    /* 搜索栏 */
+    .search-row {
+      margin-bottom: 0.5em;
+    }
+    .search-row input {
+      width: 100%;
+      padding: 0.55em 1em;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      font-size: 1em;
+      box-sizing: border-box;
+    }
+
+    /* 表格 */
+    .file-list-card {
+      overflow-x: auto;
+    }
+    .file-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88em;
+    }
+    .file-table th {
+      position: sticky;
+      top: 0;
+      background: #f8f9fa;
+      z-index: 1;
+      padding: 0.65em 0.8em;
+      text-align: left;
+      font-weight: 600;
+      color: var(--neutral-text, #666);
+      border-bottom: 2px solid #eee;
+      white-space: nowrap;
+    }
+    .file-table td {
+      padding: 0.6em 0.8em;
+      border-bottom: 1px solid #f0f0f0;
+      vertical-align: middle;
+    }
+    .file-row {
+      transition: background-color 0.1s;
+    }
+    .file-row:hover {
+      background: var(--hover-background, #f5f5f5);
+    }
+
+    .col-checkbox { width: 40px; text-align: center; }
+    .col-filename { min-width: 200px; max-width: 320px; }
+    .col-image { min-width: 180px; }
+    .col-size { width: 90px; text-align: right; color: var(--neutral-text); }
+    .col-cache { width: 80px; text-align: center; }
+    .col-actions { width: 170px; text-align: right; white-space: nowrap; }
+
+    .filename-text {
+      word-break: break-all;
+      display: inline-block;
+      max-width: 300px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .image-tag {
+      font-family: monospace;
+      font-size: 0.85em;
+      color: var(--primary-text, #333);
+      display: inline-block;
+      max-width: 250px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      cursor: default;
+    }
+    .image-pending { color: #999; font-style: italic; font-size: 0.85em; }
+    .image-non { color: #bbb; font-size: 0.85em; }
+
+    .cache-badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 10px;
+      font-size: 0.78em;
+      font-weight: 500;
+    }
+    .cache-none   { background: #f5f5f5; color: #999; }
+    .cache-cached { background: #e8f5e9; color: #2e7d32; }
+    .cache-expired{ background: #fff3e0; color: #e65100; }
+    .cache-failed { background: #ffebee; color: #c62828; }
+
+    .action-btn {
+      display: inline-block;
+      padding: 3px 10px;
+      margin-left: 4px;
+      font-size: 0.82em;
+      border-radius: 3px;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.15s;
+    }
+    .btn-download {
+      background: #e3f2fd;
+      color: #1565c0;
+    }
+    .btn-download:hover { background: #bbdefb; }
+    .btn-pull {
+      background: #e8f5e9;
+      color: #2e7d32;
+      cursor: pointer;
+    }
+    .btn-pull:hover { background: #c8e6c9; }
+    .btn-load {
+      background: #fff3e0;
+      color: #ef6c00;
+      cursor: pointer;
+    }
+    .btn-load:hover { background: #ffe0b2; }
+
+    /* 分页 */
+    .pagination {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.8em;
+      border-top: 1px solid #eee;
+    }
+    .page-info { color: var(--neutral-text, #666); font-size: 0.88em; }
+    .pagination button {
+      padding: 0.4em 1em;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 0.88em;
+    }
+    .pagination button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    /* 底部操作栏 */
+    .action-bar {
+      position: sticky;
+      bottom: 0;
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      gap: 1em;
+      padding: 0.8em 1em;
+      background: var(--background, #fff);
+      border-top: 2px solid var(--accent-text, #1976d2);
+      box-shadow: 0 -2px 8px rgba(0,0,0,0.08);
+      font-size: 0.92em;
+    }
+    .selected-count { font-weight: 500; }
+
+    .empty, .loading {
+      text-align: center;
+      padding: 3em 1em;
+      color: var(--neutral-text, #666);
+    }
+  </style>
+</archive-catalog>

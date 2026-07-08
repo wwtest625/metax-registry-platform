@@ -1,0 +1,4 @@
+FROM joxit/docker-registry-ui:latest
+COPY dist/ /usr/share/nginx/html/
+COPY bin/90-docker-registry-ui.sh /docker-entrypoint.d/90-docker-registry-ui.sh
+COPY nginx/metax.conf /etc/nginx/conf.d/default.conf

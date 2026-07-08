@@ -1,0 +1,169 @@
+<archive-import-dialog>
+  <div class="dialog-overlay" onclick="{close}">
+    <div class="dialog-card" onclick="{stopPropagation}">
+      <div class="dialog-header">
+        <span>加载到 Registry 缓存</span>
+        <span class="dialog-close" onclick="{close}">&times;</span>
+      </div>
+      <div class="dialog-body">
+        <p>将选中的 <strong>{props.selectedFiles.length}</strong> 个文件加载到 Registry 缓存中？</p>
+        <div class="file-list" if="{state.files.length > 0}">
+          <div each="{file in state.files}" class="file-item">
+            <span class="file-name">{file.filename}</span>
+            <span class="file-size">{formatSize(file.size)}</span>
+          </div>
+        </div>
+        <div if="{state.loading}" class="dialog-loading">
+          <material-spinner></material-spinner>
+          <span>正在加载...</span>
+        </div>
+        <div if="{state.result}" class="dialog-result">
+          <p class="result-ok" if="{!state.result.error}">任务已启动: {state.result.task_id}</p>
+          <p class="result-err" if="{state.result.error}">加载失败: {state.result.error}</p>
+        </div>
+      </div>
+      <div class="dialog-footer">
+        <material-button onclick="{close}" text-color="var(--neutral-text)" color="inherit">取消</material-button>
+        <material-button onclick="{confirmLoad}" disabled="{state.loading}" color="primary">确认加载</material-button>
+      </div>
+    </div>
+  </div>
+  <script>
+    import { ArchiveApi } from './archive-api';
+
+    function createApi(url) {
+      return new ArchiveApi(url || '/api');
+    }
+
+    export default {
+      state: {
+        files: [],
+        loading: false,
+        result: null,
+      },
+      onMounted() {
+        const selectedIds = new Set(this.props.selectedFiles || []);
+        const files = (this.props.filesData || []).filter(f => selectedIds.has(f.id));
+        this.update({ files });
+      },
+      close() {
+        if (this.props.onClose) this.props.onClose();
+      },
+      stopPropagation(e) {
+        e.stopPropagation();
+      },
+      async confirmLoad() {
+        this.update({ loading: true, result: null });
+        try {
+          const api = createApi(this.props.archiveApiUrl);
+          const filepaths = this.state.files.map(f => f.filepath);
+          const result = await api.loadToCache({ files: filepaths });
+          this.update({ result, loading: false });
+        } catch (e) {
+          this.update({ result: { error: e.message }, loading: false });
+        }
+      },
+      formatSize(bytes) {
+        if (!bytes) return '0 B';
+        const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let i = 0;
+        let size = bytes;
+        while (size >= 1024 && i < units.length - 1) {
+          size /= 1024;
+          i++;
+        }
+        return size.toFixed(i > 0 ? 1 : 0) + ' ' + units[i];
+      },
+    };
+  </script>
+  <style>
+    :host {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 1000;
+    }
+    .dialog-overlay {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: rgba(0,0,0,0.4);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .dialog-card {
+      background: var(--background, #fff);
+      border-radius: 8px;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.18);
+      width: 90%;
+      max-width: 520px;
+      max-height: 80vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .dialog-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 1em 1.2em;
+      border-bottom: 1px solid #eee;
+      font-weight: 600;
+      font-size: 1.05em;
+    }
+    .dialog-close {
+      cursor: pointer;
+      font-size: 1.4em;
+      color: #999;
+      line-height: 1;
+    }
+    .dialog-close:hover { color: #333; }
+    .dialog-body {
+      padding: 1em 1.2em;
+      overflow-y: auto;
+      flex: 1;
+    }
+    .file-list {
+      max-height: 200px;
+      overflow-y: auto;
+      margin-top: 0.5em;
+      border: 1px solid #eee;
+      border-radius: 4px;
+    }
+    .file-item {
+      display: flex;
+      justify-content: space-between;
+      padding: 0.4em 0.8em;
+      border-bottom: 1px solid #f5f5f5;
+      font-size: 0.88em;
+    }
+    .file-item:last-child { border-bottom: none; }
+    .file-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 300px;
+    }
+    .file-size { color: #999; flex-shrink: 0; }
+    .dialog-loading {
+      display: flex;
+      align-items: center;
+      gap: 0.5em;
+      margin-top: 0.8em;
+    }
+    .dialog-result { margin-top: 0.8em; }
+    .result-ok { color: #2e7d32; }
+    .result-err { color: #c62828; }
+    .dialog-footer {
+      display: flex;
+      justify-content: flex-end;
+      gap: 0.5em;
+      padding: 0.8em 1.2em;
+      border-top: 1px solid #eee;
+    }
+  </style>
+</archive-import-dialog>

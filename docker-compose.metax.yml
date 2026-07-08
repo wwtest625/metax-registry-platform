@@ -1,0 +1,44 @@
+version: "3.8"
+
+services:
+  # 后端 API 服务（新增）
+  metax-registry-backend:
+    build:
+      context: ./metax-registry-backend
+    container_name: metax-registry-backend
+    restart: unless-stopped
+    volumes:
+      - /HDD_Raid/SVN_MODEL_REPO/Vendor:/data/vendor:ro
+      - ./backend-data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "8001:8001"
+    environment:
+      - SCAN_ROOT=/data/vendor
+      - REGISTRY_URL=http://192.2.29.9:5000
+      - DB_PATH=/app/data/archive.db
+      - PORT=8001
+    networks:
+      - registry-net
+
+  # 前端 UI 服务（重建，包含归档管理模块）
+  metax-registry-ui:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: metax-registry-ui
+    restart: unless-stopped
+    ports:
+      - "6070:80"
+    environment:
+      - REGISTRY_URL=http://192.2.29.9:8080
+      - REGISTRY_TITLE=MetaX 镜像管理平台
+      - DELETE_IMAGES=true
+      - SINGLE_REGISTRY=true
+      - ARCHIVE_API_URL=/api
+    networks:
+      - registry-net
+
+networks:
+  registry-net:
+    external: false
